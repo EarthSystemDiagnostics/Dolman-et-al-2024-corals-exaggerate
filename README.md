@@ -13,8 +13,8 @@ analyses in Dolman et al (2026) in three files:
 The file `03-Dolman-et-al-2024-corals-exaggerate-pairs.qmd` reproduces
 the main analysis and can be run using the pre-processed data in `/data`
 
-To validate the full data processing steps, code can be run from the
-following the two files:
+**To validate the full data processing steps, code can be run from the
+following two files:**
 
 `02-find-coral-pairs-attach-gSST.qmd` identifies the pairs of coral
 records we used, does some interpolation across short gaps and attaches
@@ -39,9 +39,26 @@ File approximately 2GB, named “sst.mon.mean.nc”
 ERSST at monthly resolution available here:
 <https://www.ncei.noaa.gov/pub/data/cmb/ersst/v5/v6/one.big.file/ersst.v6.1850-2024.nc>
 
-Dolman, A., McPartland, M., Felis, T. & Laepple, T. Coral records
-exaggerate past decadal tropical climate variability. Preprint at
-<https://doi.org/10.21203/rs.3.rs-3924954/v1> (2025).
+## Published paper
+
+Dolman, A. M., McPartland, M. Y., Felis, T., & Laepple, T. (2026).
+Strontium to calcium ratio and oxygen isotopic coral records can
+exaggerate past decadal tropical climate variability. *Communications
+Earth & Environment*, 7(1), 308.
+<https://doi.org/10.1038/s43247-026-03465-4>
+
+## Additional example added 2026-10-15: “Applying uncertainties from the empirical noise spectra estimated in Dolman et al (2026) to individual Sr/Ca and d18O records”
+
+`docs/uncertainty-from-noise-spec.qmd` provides the function
+`GetTSDCoralError()`, which generalises the method used for Fig. S8 to
+estimate the noise uncertainty on a coral Sr/Ca or d18O record, given
+the record length and the resolution it is binned (or smoothed) to. The
+uncertainty is relative to the mean of the record. It uses the mean
+noise spectra estimated in Dolman et al (2026), stored in the compact
+object `data/coral_noise_spec_minimal.rds` (built by
+`docs/make-minimal-noise-spec.R`), and the function only needs this
+file. The document also reproduces the Fig. S8 example and compares it
+with the function.
 
 ## Data summary
 
