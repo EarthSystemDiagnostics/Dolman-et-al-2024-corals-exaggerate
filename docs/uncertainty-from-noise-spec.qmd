@@ -1,0 +1,258 @@
+---
+title: "Applying uncertainties from the empirical noise spectra estimated in Dolman et al (2026) to individual Sr/Ca and d18O records"
+format:
+    html:
+      toc: true
+knitr:
+  opts_chunk:
+    fig.path: figures/
+editor: source
+editor_options:
+  chunk_output_type: console
+execute:
+  cache: true
+---
+
+# Introduction
+
+Coral Sr/Ca and d18O records contain noise that is not independent from one sample to the next: it is autocorrelated, with more power at long (interannual to decadal) timescales than a white-noise assumption implies. Dolman et al. (2026) estimated the mean noise spectra of coral Sr/Ca and d18O records from pairs of nearby records, and used them to show that decadal variability in these records can be exaggerated by noise. Analysis code for that paper is in `03-Dolman-et-al-2025-corals-exaggerate-pairs.qmd`.
+
+Fig S8 of the paper illustrates the consequence for one Sr/Ca record: the noise spectrum is integrated up to the Nyquist frequency of decadal bins to give the uncertainty on a decadal-resolution series. This document **generalises that calculation into a function, `GetTSDCoralError()`**, which estimates the timescale dependent error for a coral Sr/Ca or d18O record given:
+
+- the proxy (`"SrCa"` or `"d18O"`),
+- the length of the record (`tau`, in years), and
+- the resolution it is binned to (`res`, in years).
+
+The function returns the uncertainty in proxy units (mmol/mol for Sr/Ca, ‰ for d18O); dividing by the proxy's temperature sensitivity gives °C.
+
+The same function should also be approximately correct for records smoothed with a running mean of width `res`, rather than binned, since both have the same boxcar frequency response. Note that for a smoothed record `tau` should be the length of the valid smoothed series (the ends are lost to the filter), and that neighbouring smoothed values share most of their data, so their errors are strongly correlated. The result is the noise sd of each value; the number of independent values is about `tau / res`, as for binning. For other low-pass filters with cutoff frequency *f*<sub>c</sub>, `res = 1/(2 f_c)` is the equivalent choice.
+
+The method in brief is:
+
+1.  Load the empirical noise spectra as shown in figure S3 of the paper (a compact version, built once from the bootstrap output of the paper) and rescale them to proxy units.
+2.  Extrapolate with a power law to timescales longer than the empirical spectrum.
+3.  Integrate the noise spectrum between 1/record length and the Nyquist frequency of the binned resolution.
+
+::: callout-important
+## The error is relative to the record mean
+
+The integral starts at the frequency 1/`tau`, so variability on timescales longer than the record is excluded. The result is therefore the uncertainty of the binned values **relative to the mean of the record** (i.e. on the anomalies of the series about its own mean), not an uncertainty on the absolute proxy value. Noise at periods longer than the record is indistinguishable from an offset of the mean, and is not included here. This matches the calculation in Fig S8, and is the appropriate uncertainty for describing variability within a record, but not for comparing absolute levels between records.
+:::
+
+A later section reproduces Fig S8 as in the paper and compares it with `GetTSDCoralError()`. That comparison also needs the example record `FE18RUS01_SrCa.RDS` and the proxysnr and PaleoSpec packages, and is skipped if they are not available.
+
+## Noise spectrum object
+
+The function uses a compact object, `../data/coral_noise_spec_minimal.rds`, that holds for each proxy the frequency axis, the mean noise spectrum (rescaled to proxy units with sensitivities of 0.06 mmol/mol/°C for Sr/Ca and 0.22 ‰/°C for d18O), and a fitted low-frequency power-law slope `beta` (log-log fit to f \<= 0.1 yr⁻¹). It is built from the bootstrap output of Dolman et al. (2026) by `make-minimal-noise-spec.R`; only the `.rds` file is needed to run this document.
+
+## Function
+
+```{r}
+#| message: false
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+
+coral_noise_spec <- readRDS("../data/coral_noise_spec_minimal.rds")
+
+#' Standard deviation of the noise in a coral proxy record binned to a given resolution
+#'
+#' Integrates the empirical noise spectrum (proxy units^2 per cycle/yr: (mmol/mol)^2
+#' for SrCa, permil^2 for d18O) from 1/tau to the Nyquist frequency of the binned
+#' resolution, splicing a power law onto frequencies below the lowest empirical
+#' frequency. The result is the noise sd on the binned anomalies relative to the
+#' record mean.
+#' The sd is in proxy units; divide by `spec[[variable]]$sens_per_degC` for degC.
+#'
+#' @param variable "SrCa" or "d18O"
+#' @param tau record length [yr]
+#' @param res bin width [yr]; must be >= 1/12 (monthly data) and < tau/2
+#' @param spec compact noise spectrum list (default: embedded `coral_noise_spec`)
+#' @param beta power-law slope for f below the empirical range; default is the fitted value
+#' @param n_anchor number of lowest empirical bins (geometric mean) used to anchor the power law
+GetTSDCoralError <- function(variable = c("SrCa", "d18O"), tau, res,
+                     spec = coral_noise_spec,
+                     beta = spec[[variable]]$beta,
+                     n_anchor = 3) {
+  variable <- match.arg(variable)
+  s <- spec[[variable]]
+  f_nyq <- 1 / (2 * res)
+  stopifnot("tau must be at least 2 * res" = tau > 2 * res,
+            "res is finer than the empirical spectrum allows" = f_nyq <= max(s$freq))
+
+  f <- seq(1 / tau, f_nyq, length.out = 2000)
+  i <- seq_len(n_anchor)
+  pl_int <- exp(mean(log(s$spec[i] * s$freq[i]^beta)))
+
+  S <- ifelse(f < min(s$freq),
+              pl_int * f^-beta,
+              approx(s$freq, s$spec, f, rule = 2)$y)
+
+  # two-sided variance from a one-sided spectrum, as in PaleoSpec::GetVarFromSpectra
+  sqrt(2 * sum(S[-1] * diff(f)))
+}
+```
+
+## Example: decadal Sr/Ca record with noise bands (Fig S8)
+
+```{r}
+# The comparison needs the example record (FE18RUS01_SrCa.RDS) and the proxysnr
+# and PaleoSpec packages. It is skipped if they are not available.
+have_paper <- file.exists("../data/FE18RUS01_SrCa.RDS") &&
+  all(sapply(c("proxysnr", "PaleoSpec"), requireNamespace, quietly = TRUE))
+```
+
+Fig S8 of Dolman et al. (2026) shows a decadal-binned Sr/Ca record with the uncertainty implied by (a) the autocorrelated noise spectrum and (b) independent (white) noise of the same total variance. Here we reproduce the paper's calculation exactly and compare it with `GetTSDCoralError()`. Small differences are expected, because the paper:
+
+- used a fixed power law (`exp(-2.65) * f^-0.599`) for f \< 0.01 yr⁻¹, fitted to the low-frequency spectrum, whereas `GetTSDCoralError()` uses a fitted slope (`beta` = `r round(coral_noise_spec$SrCa$beta, 2)`) anchored to the lowest empirical bins, and
+- spliced and interpolated the spectra onto a 1/1000 yr⁻¹ grid before integrating with `PaleoSpec::GetVarFromSpectra`, whereas `GetTSDCoralError()` integrates a piecewise spectrum on a 2000-point grid.
+
+```{r}
+#| eval: !expr have_paper
+ex_dat <- readRDS("../data/FE18RUS01_SrCa.RDS")
+tau_ex <- diff(range(ex_dat$year.dec))
+
+# decadal sd for the example record in mmol/mol (S8 used a fitted power law, so
+# expect similar not identical once converted to degC)
+GetTSDCoralError("SrCa", tau = tau_ex, res = 10)
+GetTSDCoralError("SrCa", tau = tau_ex, res = 10) / coral_noise_spec$SrCa$sens_per_degC  # degC
+```
+
+### Calculation as in the paper (degC)
+
+```{r}
+#| eval: !expr have_paper
+#| message: false
+library(PaleoSpec)
+library(proxysnr)
+
+# Empirical noise spectrum (degC^2 / (cycle/yr)): the compact spectrum converted back
+# from proxy units, which gives the mean noise spectrum used in the paper
+SrCa_err_spec <- tibble(
+  freq = coral_noise_spec$SrCa$freq,
+  spec = coral_noise_spec$SrCa$spec / coral_noise_spec$SrCa$sens_per_degC^2,
+  dof = 20) |>
+  as_spec_df() |>
+  DF2Spec()
+
+# Power-law noise spectrum for f < 1/100 yr⁻¹
+pl_spec <- tibble(
+  freq = seq(1/1000, 6, 1/1000),
+  spec = exp(-2.65) * freq^-0.599) |>
+  as_spec_df()
+
+# Splice and interpolate to a regular frequency axis
+spliced_spec <- bind_rows(
+  pl_spec |> filter(freq < 1/100),
+  SrCa_err_spec |> Spec2DF() |> filter(freq >= 1/100)
+) |>
+  as_tibble() |>
+  select(freq, spec) |>
+  mutate(dof = 20) |>
+  as_spec_df() |>
+  do({
+    sp1 <- DF2Spec(.)
+    sp2 <- SpecInterpolate(sp1, seq(1/1000, 6, 1/1000))
+    Spec2DF(sp2)
+  }) |>
+  DF2Spec()
+
+delta_t_ex <- mean(diff(ex_dat$year.dec))
+
+# autocorrelated noise: integrate to the Nyquist frequency of decadal bins
+sigsq_spec_dec <- GetVarFromSpectra(spliced_spec,
+                                    f = c(1/tau_ex, 1/20))$var
+
+# independent noise: total variance spread over the samples in a decadal bin
+sigsq_spec_all_white <- GetVarFromSpectra(spliced_spec,
+                                          f = c(1/tau_ex, 1/(2*delta_t_ex)))$var /
+  (10 * 1/delta_t_ex)
+
+sigma_paper <- c(autocorrelated = sqrt(sigsq_spec_dec),
+                 independent    = sqrt(sigsq_spec_all_white))
+```
+
+### Calculation with `GetTSDCoralError()` (converted to degC)
+
+```{r}
+#| eval: !expr have_paper
+sens_SrCa <- coral_noise_spec$SrCa$sens_per_degC
+
+sigma_new <- c(
+  autocorrelated = GetTSDCoralError("SrCa", tau = tau_ex, res = 10) / sens_SrCa,
+  independent    = GetTSDCoralError("SrCa", tau = tau_ex, res = delta_t_ex) /
+    sqrt(10 / delta_t_ex) / sens_SrCa)
+
+tibble(noise_type = names(sigma_paper),
+       paper_degC = sigma_paper,
+       GetTSDCoralError_degC = sigma_new,
+       diff_pct = 100 * (sigma_new / sigma_paper - 1)) |>
+  knitr::kable(digits = 3)
+```
+
+### Time series with noise bands
+
+```{r}
+#| eval: !expr have_paper
+#| fig.width: 7
+#| fig.height: 5
+ex_dat_dec <- ex_dat |>
+  mutate(decade = round(year.dec, -1)) |>
+  group_by(decade) |>
+  summarise_if(is.numeric, mean) |>
+  mutate(SST_proxy = (paleoData_values - mean(paleoData_values)) / -1/0.06) |>
+  select(decade, SST_proxy)
+
+sigma_df <- bind_rows(
+  tibble(method = "Paper (fixed power law)", noise_type = names(sigma_paper),
+         sigma = sigma_paper),
+  tibble(method = "GetTSDCoralError()", noise_type = names(sigma_new),
+         sigma = sigma_new))
+
+ex_dat_dec |>
+  tidyr::crossing(sigma_df) |>
+  ggplot(aes(x = decade, y = SST_proxy)) +
+  geom_line() +
+  geom_ribbon(aes(ymin = SST_proxy - sigma, ymax = SST_proxy + sigma,
+                  fill = method), alpha = 0.4) +
+  geom_ribbon(aes(ymin = SST_proxy - 2*sigma, ymax = SST_proxy + 2*sigma,
+                  fill = method), alpha = 0.2) +
+  facet_grid(noise_type ~ method) +
+  theme_bw() +
+  theme(panel.grid = element_blank(), legend.position = "none") +
+  labs(x = "Decade [CE]", y = "Decadal temperature anomaly [°C]")
+```
+
+## Why does the error depend on the length of the record?
+
+If errors were independent from sample to sample, the uncertainty on a binned value would not depend on how long the record is. The measured noise, however, has more power at low frequencies (roughly f\^-0.5 to f\^-0.7), so errors that persist over decades exist. A record can only show variability relative to its own mean, and noise at periods much longer than the record looks like a constant offset that is removed with the mean. A longer record therefore keeps more of the slow noise in its anomalies, and its uncertainty is larger. Because `beta` \< 1 the increase slows with length. Beyond \~100 years the values depend on the power-law extrapolation, as the empirical spectra only reach 0.01 yr⁻¹.
+
+```{r}
+#| fig.width: 6
+#| fig.height: 4
+expand.grid(variable = c("SrCa", "d18O"),
+            res = c(1, 10),
+            tau = seq(30, 300, 1),
+            stringsAsFactors = FALSE) |>
+  rowwise() |>
+  mutate(sigma_degC = GetTSDCoralError(variable, tau, res) /
+           coral_noise_spec[[variable]]$sens_per_degC) |>
+  ungroup() |>
+  mutate(res = factor(res, labels = c("Annual", "Decadal")),
+         variable = recode(variable, SrCa = "Sr/Ca", d18O = "d18O")) |>
+  ggplot(aes(x = tau, y = sigma_degC, colour = variable, linetype = res)) +
+  geom_line() +
+  expand_limits(y = 0) +
+  geom_vline(xintercept = 100, linetype = 3, colour = "grey50") +
+  scale_colour_manual(values = c("Sr/Ca" = "#d8b365", "d18O" = "#5ab4ac")) +
+  labs(x = "Record length [yr]", y = "Noise sd relative to record mean [°C]",
+       colour = "Proxy", linetype = "Bin width") +
+  theme_bw() +
+  theme(panel.grid.minor = element_blank())
+```
+
+The dotted line at 100 years marks where the empirical spectrum ends (f = 0.01 yr⁻¹); to the right, the curves rely on the power law.
+
+## References {#references}
+
+Dolman, A. M., McPartland, M. Y., Felis, T., & Laepple, T. (2026). Strontium to calcium ratio and oxygen isotopic coral records can exaggerate past decadal tropical climate variability. *Communications Earth & Environment*, 7(1), 308. <https://doi.org/10.1038/s43247-026-03465-4>
